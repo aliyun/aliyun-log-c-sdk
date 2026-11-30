@@ -52,11 +52,13 @@ static int32_t recover_log_checkpoint(log_persistent_manager * manager)
     if (1 != fread((void *)&checkpoint, sizeof(log_persistent_checkpoint), 1, tmpFile))
     {
         fclose(tmpFile);
+        log_sys_remove(manager->checkpoint_file_path);
         return -2;
     }
     if (!is_valid_log_checkpoint(&checkpoint))
     {
         fclose(tmpFile);
+        log_sys_remove(manager->checkpoint_file_path);
         return -3;
     }
 #ifdef _WIN32
@@ -67,6 +69,7 @@ static int32_t recover_log_checkpoint(log_persistent_manager * manager)
                      manager->config->logstore,
                      (unsigned long long)checkpoint.version);
         fclose(tmpFile);
+        log_sys_remove(manager->checkpoint_file_path);
         return -5;
     }
 #endif
@@ -365,22 +368,11 @@ int log_persistent_manager_is_buffer_enough(log_persistent_manager *manager,
 
 static int log_persistent_manager_recover_inner(log_persistent_manager *manager,
                                                 log_producer_manager *producer_manager,
-                                                int64_t *max_replayed_uuid,
-                                                int *remove_idx)
+                                                int64_t *max_replayed_uuid)
 {
-    if (remove_idx != NULL)
-    {
-        *remove_idx = 0;
-    }
     int rst = recover_log_checkpoint(manager);
     if (rst != 0)
     {
-        // Only remove .idx when the index file itself is corrupted (-2/-3) or
-        // from an incompatible legacy format (-5), never on transient I/O errors.
-        if (remove_idx != NULL && (rst == -2 || rst == -3 || rst == -5))
-        {
-            *remove_idx = 1;
-        }
         return rst;
     }
 
@@ -553,17 +545,12 @@ static int log_persistent_manager_recover_inner(log_persistent_manager *manager,
     return rst;
 }
 
-static void log_persistent_manager_reset(log_persistent_manager * manager, int64_t min_next_uuid, int remove_idx)
+static void log_persistent_manager_reset(log_persistent_manager * manager, int64_t min_next_uuid)
 {
     log_producer_config * config = manager->config;
     // Caller must hold manager->lock; preserve manager->lock across reset.
     log_persistent_manager_clear_fields(manager);
     log_persistent_manager_init_fields(manager, config);
-    if (remove_idx)
-    {
-        // Remove corrupted or legacy checkpoint index file before starting fresh.
-        log_sys_remove(manager->checkpoint_file_path);
-    }
     int64_t next_uuid = (int64_t)(time(NULL)) * 1000LL * 1000LL * 1000LL + 500LL * 1000LL * 1000LL;
     if (next_uuid < min_next_uuid)
     {
@@ -582,8 +569,7 @@ int log_persistent_manager_recover(log_persistent_manager *manager,
                  manager->config->logstore);
     CS_ENTER(manager->lock);
     int64_t max_replayed_uuid = -1;
-    int remove_idx = 0;
-    int rst = log_persistent_manager_recover_inner(manager, producer_manager, &max_replayed_uuid, &remove_idx);
+    int rst = log_persistent_manager_recover_inner(manager, producer_manager, &max_replayed_uuid);
     if (rst != 0)
     {
         // Flush any partial builder populated during failed recovery so post-reset logs
@@ -596,7 +582,7 @@ int log_persistent_manager_recover(log_persistent_manager *manager,
         }
         // if recover failed, reset persistent manager without destroying manager->lock
         manager->is_invalid = 1;
-        log_persistent_manager_reset(manager, min_next_uuid, remove_idx);
+        log_persistent_manager_reset(manager, min_next_uuid);
     }
     else
     {
