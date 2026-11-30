@@ -14,7 +14,7 @@
 
 static int32_t is_valid_log_checkpoint(log_persistent_checkpoint * checkpoint)
 {
-    return checkpoint->check_sum == checkpoint->start_log_uuid + checkpoint->now_log_uuid +
+    return checkpoint->check_sum == (uint64_t)checkpoint->start_log_uuid + (uint64_t)checkpoint->now_log_uuid +
                                        checkpoint->start_file_offset + checkpoint->now_file_offset;
 }
 
@@ -40,17 +40,19 @@ static int32_t recover_log_checkpoint(log_persistent_manager * manager)
     long fixedPos = pos - pos%sizeof(log_persistent_checkpoint);
     long lastPos = fixedPos == 0? 0 : fixedPos - sizeof(log_persistent_checkpoint);
     fseek(tmpFile, lastPos, SEEK_SET);
-    if (1 != fread((void *)&(manager->checkpoint), sizeof(log_persistent_checkpoint), 1, tmpFile))
+    log_persistent_checkpoint checkpoint;
+    if (1 != fread((void *)&checkpoint, sizeof(log_persistent_checkpoint), 1, tmpFile))
     {
         fclose(tmpFile);
         return -2;
     }
-    if (!is_valid_log_checkpoint(&(manager->checkpoint)))
+    if (!is_valid_log_checkpoint(&checkpoint))
     {
         fclose(tmpFile);
         return -3;
     }
     fclose(tmpFile);
+    manager->checkpoint = checkpoint;
     manager->checkpoint_file_size = pos;
     return 0;
 }
@@ -58,7 +60,7 @@ static int32_t recover_log_checkpoint(log_persistent_manager * manager)
 int save_log_checkpoint(log_persistent_manager * manager)
 {
     log_persistent_checkpoint * checkpoint = &(manager->checkpoint);
-    checkpoint->check_sum = checkpoint->start_log_uuid + checkpoint->now_log_uuid +
+    checkpoint->check_sum = (uint64_t)checkpoint->start_log_uuid + (uint64_t)checkpoint->now_log_uuid +
             checkpoint->start_file_offset + checkpoint->now_file_offset;
     if (manager->checkpoint_file_size >= MAX_CHECKPOINT_FILE_SIZE)
     {
@@ -542,8 +544,8 @@ int log_persistent_manager_recover(log_persistent_manager *manager,
         // Flush any partial builder populated during failed recovery so post-reset logs
         // are not merged with pre-reset UUIDs in the same log group.
         _push_last_loggroup(producer_manager);
-        int64_t min_next_uuid = manager->checkpoint.now_log_uuid + 1;
-        if (max_replayed_uuid >= 0 && max_replayed_uuid + 1 > min_next_uuid)
+        int64_t min_next_uuid = 0;
+        if (max_replayed_uuid >= 0 && max_replayed_uuid < INT64_MAX)
         {
             min_next_uuid = max_replayed_uuid + 1;
         }

@@ -19,11 +19,11 @@ static void get_ring_file_offset(log_ring_file * file,
 
 static int log_ring_file_open_fd(log_ring_file *file, uint64_t offset, int32_t fileIndex, int32_t fileOffset)
 {
-    if (file->nowFD > 0 && file->nowFileIndex == fileIndex && file->nowOffset % file->maxFileSize == fileOffset)
+    if (file->nowFD >= 0 && file->nowFileIndex == fileIndex && file->nowOffset % file->maxFileSize == fileOffset)
     {
         return 0;
     }
-    if (file->nowFD > 0)
+    if (file->nowFD >= 0)
     {
         close(file->nowFD);
         file->nowFD = -1;
@@ -219,7 +219,7 @@ int log_ring_file_read(log_ring_file *file, uint64_t offset, void *buffer,
 
 int log_ring_file_flush(log_ring_file *file)
 {
-    if (file->nowFD > 0)
+    if (file->nowFD >= 0)
     {
         return log_sys_fsync(file->nowFD);
     }
@@ -283,7 +283,7 @@ int log_ring_file_close(log_ring_file *file)
     if (file != NULL)
     {
         sdsfree(file->filePath);
-        if (file->nowFD > 0)
+        if (file->nowFD >= 0)
         {
             close(file->nowFD);
             file->nowFD = -1;
