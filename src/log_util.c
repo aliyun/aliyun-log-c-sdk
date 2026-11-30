@@ -1,5 +1,6 @@
 #ifdef _WIN32
 #include <windows.h>
+#include <io.h>
 #else
 #include <arpa/inet.h>
 #include <unistd.h>
@@ -127,7 +128,7 @@ int log_sys_open(const char *file, int flag, int mode)
                       file);
         return -1;
     }
-    int fd = _wopen(wfile, flag, mode);
+    int fd = _wopen(wfile, flag | _O_BINARY, mode);
     if (fd < 0)
     {
         aos_error_log("Open file failed: %d", GetLastError());
@@ -154,7 +155,7 @@ int log_sys_open_sync(const char *file, int flag, int mode)
         free(wfile);
         return -1;
     }
-    int fd = _open_osfhandle((intptr_t)h, _O_RDWR);
+    int fd = _open_osfhandle((intptr_t)h, _O_RDWR | _O_BINARY);
     if (fd < 0)
     {
         aos_error_log("convert handle to fd failed %s, error %d", file,
@@ -183,6 +184,49 @@ int log_sys_fsync(int fd)
     return 0;
 }
 
+int log_sys_rename(const char *old_path, const char *new_path)
+{
+    wchar_t *wold = log_utf8_to_wchar(old_path);
+    if (!wold)
+    {
+        aos_error_log("Rename file failed, invalid old path, not utf8: %s",
+                      old_path);
+        return -1;
+    }
+    wchar_t *wnew = log_utf8_to_wchar(new_path);
+    if (!wnew)
+    {
+        aos_error_log("Rename file failed, invalid new path, not utf8: %s",
+                      new_path);
+        free(wold);
+        return -1;
+    }
+    BOOL ok = MoveFileExW(wold, wnew,
+                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!ok)
+    {
+        aos_error_log("Rename file failed from %s to %s, err: %lu",
+                      old_path, new_path, (unsigned long)GetLastError());
+    }
+    free(wold);
+    free(wnew);
+    return ok ? 0 : -1;
+}
+
+int log_sys_remove(const char *path)
+{
+    wchar_t *wpath = log_utf8_to_wchar(path);
+    if (!wpath)
+    {
+        aos_error_log("Remove file failed, invalid file path, not utf8: %s",
+                      path);
+        return -1;
+    }
+    int ret = _wremove(wpath);
+    free(wpath);
+    return ret;
+}
+
 void log_sleep_ms(int ms) { Sleep(ms); }
 #else
 
@@ -202,6 +246,16 @@ int log_sys_open_sync(const char *file, int flag, int mode)
 }
 
 int log_sys_fsync(int fd) { return fsync(fd); }
+
+int log_sys_rename(const char *old_path, const char *new_path)
+{
+    return rename(old_path, new_path);
+}
+
+int log_sys_remove(const char *path)
+{
+    return remove(path);
+}
 
 void log_sleep_ms(int ms) { usleep(ms * 1000); }
 #endif

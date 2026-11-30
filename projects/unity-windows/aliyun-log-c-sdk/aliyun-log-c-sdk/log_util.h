@@ -31,6 +31,16 @@ int log_sys_open_sync(const char *file, int flag, int mode);
  */
 int log_sys_fsync(int fd);
 
+/** rename file (replaces existing destination), paths in utf-8
+ *
+ */
+int log_sys_rename(const char *old_path, const char *new_path);
+
+/** remove file, path in utf-8
+ *
+ */
+int log_sys_remove(const char *path);
+
 /** sleep
  *
  */
