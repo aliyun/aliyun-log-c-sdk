@@ -344,9 +344,19 @@ int log_persistent_manager_is_buffer_enough(log_persistent_manager *manager,
         manager->is_invalid = 1;
         return 0;
     }
+    if (manager->checkpoint.now_log_uuid < manager->checkpoint.start_log_uuid) {
+        aos_fatal_log("project %s, logstore %s, persistent manager is invalid, log uuid error, %lld %lld",
+                     manager->config->project,
+                     manager->config->logstore,
+                     manager->checkpoint.now_log_uuid,
+                     manager->checkpoint.start_log_uuid);
+        manager->is_invalid = 1;
+        return 0;
+    }
     if (manager->checkpoint.now_file_offset - manager->checkpoint.start_file_offset + logSize + 1024 >
-        (uint64_t)manager->config->maxPersistentFileCount * manager->config->maxPersistentFileSize &&
-        manager->checkpoint.now_log_uuid - manager->checkpoint.start_log_uuid < manager->config->maxPersistentLogCount - 1)
+            (uint64_t)manager->config->maxPersistentFileCount * manager->config->maxPersistentFileSize ||
+        manager->checkpoint.now_log_uuid - manager->checkpoint.start_log_uuid >=
+            manager->config->maxPersistentLogCount)
     {
         return 0;
     }
