@@ -67,7 +67,15 @@ log_producer * create_log_producer(log_producer_config * config, on_log_producer
     producer_client_private * client_private = (producer_client_private *)malloc(sizeof(producer_client_private));
     producer_client->private_data = client_private;
     client_private->producer_config = config;
-    client_private->producer_manager = create_log_producer_manager(config);
+    int persistent_enabled = log_producer_persistent_config_is_enabled(config);
+    if (persistent_enabled)
+    {
+        client_private->producer_manager = create_log_producer_manager_without_send_threads(config);
+    }
+    else
+    {
+        client_private->producer_manager = create_log_producer_manager(config);
+    }
     client_private->producer_manager->send_done_function = send_done_function;
     client_private->producer_manager->user_param = user_param;
     client_private->persistent_manager = create_log_persistent_manager(config);
@@ -89,6 +97,10 @@ log_producer * create_log_producer(log_producer_config * config, on_log_producer
                           config->project,
                           config->logstore);
         }
+    }
+    if (persistent_enabled)
+    {
+        start_log_producer_send_threads(client_private->producer_manager);
     }
 
     aos_debug_log("create producer client success, config : %s", config->logstore);
@@ -181,25 +193,29 @@ log_producer_result log_producer_client_add_log_with_len(log_producer_client * c
     if (persistent_manager != NULL && persistent_manager->is_invalid == 0)
     {
         CS_ENTER(persistent_manager->lock);
-        add_log_full(persistent_manager->builder, LOG_GET_TIME(), pair_count, keys, key_lens, values, val_lens);
-        char * logBuf = persistent_manager->builder->grp->logs.buffer;
-        size_t logSize = persistent_manager->builder->grp->logs.now_buffer_len;
-        clear_log_tag(&(persistent_manager->builder->grp->logs));
-        if (!log_persistent_manager_is_buffer_enough(persistent_manager, logSize) ||
-            manager->totalBufferSize > manager->producer_config->maxBufferBytes)
+        if (persistent_manager->is_invalid == 0)
         {
+            add_log_full(persistent_manager->builder, LOG_GET_TIME(), pair_count, keys, key_lens, values, val_lens);
+            char * logBuf = persistent_manager->builder->grp->logs.buffer;
+            size_t logSize = persistent_manager->builder->grp->logs.now_buffer_len;
+            clear_log_tag(&(persistent_manager->builder->grp->logs));
+            if (!log_persistent_manager_is_buffer_enough(persistent_manager, logSize) ||
+                manager->totalBufferSize > manager->producer_config->maxBufferBytes)
+            {
+                CS_LEAVE(persistent_manager->lock);
+                return LOG_PRODUCER_DROP_ERROR;
+            }
+            int rst = log_persistent_manager_save_log(persistent_manager, logBuf, logSize);
+            if (rst != LOG_PRODUCER_OK)
+            {
+                CS_LEAVE(persistent_manager->lock);
+                return LOG_PRODUCER_DROP_ERROR;
+            }
+            rst = log_producer_manager_add_log_raw(manager, logBuf, logSize, flush, persistent_manager->checkpoint.now_log_uuid - 1);
             CS_LEAVE(persistent_manager->lock);
-            return LOG_PRODUCER_DROP_ERROR;
+            return rst;
         }
-        int rst = log_persistent_manager_save_log(persistent_manager, logBuf, logSize);
-        if (rst != LOG_PRODUCER_OK)
-        {
-            CS_LEAVE(persistent_manager->lock);
-            return LOG_PRODUCER_DROP_ERROR;
-        }
-        rst = log_producer_manager_add_log_raw(manager, logBuf, logSize, flush, persistent_manager->checkpoint.now_log_uuid - 1);
         CS_LEAVE(persistent_manager->lock);
-        return rst;
     }
 
     return log_producer_manager_add_log(manager, pair_count, keys, key_lens, values, val_lens, flush, -1);
@@ -229,21 +245,25 @@ log_producer_client_add_log_raw(log_producer_client *client, char *logBuf,
     if (persistent_manager != NULL && persistent_manager->is_invalid == 0)
     {
         CS_ENTER(persistent_manager->lock);
-        if (!log_persistent_manager_is_buffer_enough(persistent_manager, logSize) ||
-                manager->totalBufferSize > manager->producer_config->maxBufferBytes)
+        if (persistent_manager->is_invalid == 0)
         {
+            if (!log_persistent_manager_is_buffer_enough(persistent_manager, logSize) ||
+                    manager->totalBufferSize > manager->producer_config->maxBufferBytes)
+            {
+                CS_LEAVE(persistent_manager->lock);
+                return LOG_PRODUCER_DROP_ERROR;
+            }
+            int rst = log_persistent_manager_save_log(persistent_manager, logBuf, logSize);
+            if (rst != LOG_PRODUCER_OK)
+            {
+                CS_LEAVE(persistent_manager->lock);
+                return LOG_PRODUCER_DROP_ERROR;
+            }
+            rst = log_producer_manager_add_log_raw(manager, logBuf, logSize, flush, persistent_manager->checkpoint.now_log_uuid - 1);
             CS_LEAVE(persistent_manager->lock);
-            return LOG_PRODUCER_DROP_ERROR;
+            return rst;
         }
-        int rst = log_persistent_manager_save_log(persistent_manager, logBuf, logSize);
-        if (rst != LOG_PRODUCER_OK)
-        {
-            CS_LEAVE(persistent_manager->lock);
-            return LOG_PRODUCER_DROP_ERROR;
-        }
-        rst = log_producer_manager_add_log_raw(manager, logBuf, logSize, flush, persistent_manager->checkpoint.now_log_uuid - 1);
         CS_LEAVE(persistent_manager->lock);
-        return rst;
     }
 
     int rst = log_producer_manager_add_log_raw(manager, logBuf, logSize, flush, -1);
@@ -265,26 +285,29 @@ log_producer_client_add_log_with_array(log_producer_client *client,
     if (persistent_manager != NULL && persistent_manager->is_invalid == 0)
     {
         CS_ENTER(persistent_manager->lock);
-
-        add_log_full_v2(persistent_manager->builder, logTime, logItemCount, logItemsBuf, logItemsSize);
-        char * logBuf = persistent_manager->builder->grp->logs.buffer;
-        size_t logSize = persistent_manager->builder->grp->logs.now_buffer_len;
-        clear_log_tag(&(persistent_manager->builder->grp->logs));
-        if (!log_persistent_manager_is_buffer_enough(persistent_manager, logSize) ||
-            manager->totalBufferSize > manager->producer_config->maxBufferBytes)
+        if (persistent_manager->is_invalid == 0)
         {
+            add_log_full_v2(persistent_manager->builder, logTime, logItemCount, logItemsBuf, logItemsSize);
+            char * logBuf = persistent_manager->builder->grp->logs.buffer;
+            size_t logSize = persistent_manager->builder->grp->logs.now_buffer_len;
+            clear_log_tag(&(persistent_manager->builder->grp->logs));
+            if (!log_persistent_manager_is_buffer_enough(persistent_manager, logSize) ||
+                manager->totalBufferSize > manager->producer_config->maxBufferBytes)
+            {
+                CS_LEAVE(persistent_manager->lock);
+                return LOG_PRODUCER_DROP_ERROR;
+            }
+            int rst = log_persistent_manager_save_log(persistent_manager, logBuf, logSize);
+            if (rst != LOG_PRODUCER_OK)
+            {
+                CS_LEAVE(persistent_manager->lock);
+                return LOG_PRODUCER_DROP_ERROR;
+            }
+            rst = log_producer_manager_add_log_raw(manager, logBuf, logSize, flush, persistent_manager->checkpoint.now_log_uuid - 1);
             CS_LEAVE(persistent_manager->lock);
-            return LOG_PRODUCER_DROP_ERROR;
+            return rst;
         }
-        int rst = log_persistent_manager_save_log(persistent_manager, logBuf, logSize);
-        if (rst != LOG_PRODUCER_OK)
-        {
-            CS_LEAVE(persistent_manager->lock);
-            return LOG_PRODUCER_DROP_ERROR;
-        }
-        rst = log_producer_manager_add_log_raw(manager, logBuf, logSize, flush, persistent_manager->checkpoint.now_log_uuid - 1);
         CS_LEAVE(persistent_manager->lock);
-        return rst;
     }
 
     int rst = log_producer_manager_add_log_with_array(manager, logTime, logItemCount, logItemsBuf, logItemsSize, flush, -1);
@@ -308,25 +331,29 @@ log_producer_client_add_log_with_len_int32(log_producer_client *client,
     if (persistent_manager != NULL && persistent_manager->is_invalid == 0)
     {
         CS_ENTER(persistent_manager->lock);
-        add_log_full_int32(persistent_manager->builder, LOG_GET_TIME(), pair_count, keys, key_lens, values, value_lens);
-        char * logBuf = persistent_manager->builder->grp->logs.buffer;
-        size_t logSize = persistent_manager->builder->grp->logs.now_buffer_len;
-        clear_log_tag(&(persistent_manager->builder->grp->logs));
-        if (!log_persistent_manager_is_buffer_enough(persistent_manager, logSize) ||
-            manager->totalBufferSize > manager->producer_config->maxBufferBytes)
+        if (persistent_manager->is_invalid == 0)
         {
+            add_log_full_int32(persistent_manager->builder, LOG_GET_TIME(), pair_count, keys, key_lens, values, value_lens);
+            char * logBuf = persistent_manager->builder->grp->logs.buffer;
+            size_t logSize = persistent_manager->builder->grp->logs.now_buffer_len;
+            clear_log_tag(&(persistent_manager->builder->grp->logs));
+            if (!log_persistent_manager_is_buffer_enough(persistent_manager, logSize) ||
+                manager->totalBufferSize > manager->producer_config->maxBufferBytes)
+            {
+                CS_LEAVE(persistent_manager->lock);
+                return LOG_PRODUCER_DROP_ERROR;
+            }
+            int rst = log_persistent_manager_save_log(persistent_manager, logBuf, logSize);
+            if (rst != LOG_PRODUCER_OK)
+            {
+                CS_LEAVE(persistent_manager->lock);
+                return LOG_PRODUCER_DROP_ERROR;
+            }
+            rst = log_producer_manager_add_log_raw(manager, logBuf, logSize, flush, persistent_manager->checkpoint.now_log_uuid - 1);
             CS_LEAVE(persistent_manager->lock);
-            return LOG_PRODUCER_DROP_ERROR;
+            return rst;
         }
-        int rst = log_persistent_manager_save_log(persistent_manager, logBuf, logSize);
-        if (rst != LOG_PRODUCER_OK)
-        {
-            CS_LEAVE(persistent_manager->lock);
-            return LOG_PRODUCER_DROP_ERROR;
-        }
-        rst = log_producer_manager_add_log_raw(manager, logBuf, logSize, flush, persistent_manager->checkpoint.now_log_uuid - 1);
         CS_LEAVE(persistent_manager->lock);
-        return rst;
     }
 
     return log_producer_manager_add_log_int32(manager, pair_count, keys, key_lens, values, value_lens, flush, -1);
@@ -350,25 +377,29 @@ log_producer_client_add_log_with_len_time_int32(log_producer_client *client,
     if (persistent_manager != NULL && persistent_manager->is_invalid == 0)
     {
         CS_ENTER(persistent_manager->lock);
-        add_log_full_int32(persistent_manager->builder, time_sec, pair_count, keys, key_lens, values, value_lens);
-        char * logBuf = persistent_manager->builder->grp->logs.buffer;
-        size_t logSize = persistent_manager->builder->grp->logs.now_buffer_len;
-        clear_log_tag(&(persistent_manager->builder->grp->logs));
-        if (!log_persistent_manager_is_buffer_enough(persistent_manager, logSize) ||
-            manager->totalBufferSize > manager->producer_config->maxBufferBytes)
+        if (persistent_manager->is_invalid == 0)
         {
+            add_log_full_int32(persistent_manager->builder, time_sec, pair_count, keys, key_lens, values, value_lens);
+            char * logBuf = persistent_manager->builder->grp->logs.buffer;
+            size_t logSize = persistent_manager->builder->grp->logs.now_buffer_len;
+            clear_log_tag(&(persistent_manager->builder->grp->logs));
+            if (!log_persistent_manager_is_buffer_enough(persistent_manager, logSize) ||
+                manager->totalBufferSize > manager->producer_config->maxBufferBytes)
+            {
+                CS_LEAVE(persistent_manager->lock);
+                return LOG_PRODUCER_DROP_ERROR;
+            }
+            int rst = log_persistent_manager_save_log(persistent_manager, logBuf, logSize);
+            if (rst != LOG_PRODUCER_OK)
+            {
+                CS_LEAVE(persistent_manager->lock);
+                return LOG_PRODUCER_DROP_ERROR;
+            }
+            rst = log_producer_manager_add_log_raw(manager, logBuf, logSize, flush, persistent_manager->checkpoint.now_log_uuid - 1);
             CS_LEAVE(persistent_manager->lock);
-            return LOG_PRODUCER_DROP_ERROR;
+            return rst;
         }
-        int rst = log_persistent_manager_save_log(persistent_manager, logBuf, logSize);
-        if (rst != LOG_PRODUCER_OK)
-        {
-            CS_LEAVE(persistent_manager->lock);
-            return LOG_PRODUCER_DROP_ERROR;
-        }
-        rst = log_producer_manager_add_log_raw(manager, logBuf, logSize, flush, persistent_manager->checkpoint.now_log_uuid - 1);
         CS_LEAVE(persistent_manager->lock);
-        return rst;
     }
 
     return log_producer_manager_add_log_int32(manager, pair_count, keys, key_lens, values, value_lens, flush, -1);

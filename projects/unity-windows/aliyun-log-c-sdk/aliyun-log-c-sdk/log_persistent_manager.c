@@ -34,6 +34,7 @@ static int32_t recover_log_checkpoint(log_persistent_manager * manager)
     if (pos == 0)
     {
         // empty file
+        fclose(tmpFile);
         return 0;
     }
     long fixedPos = pos - pos%sizeof(log_persistent_checkpoint);
@@ -66,23 +67,32 @@ int save_log_checkpoint(log_persistent_manager * manager)
             fclose(manager->checkpoint_file_ptr);
             manager->checkpoint_file_ptr = NULL;
         }
-        char tmpFilePath[256];
-        strcpy(tmpFilePath, manager->checkpoint_file_path);
-        strcat(tmpFilePath, ".bak");
+        sds tmpFilePath = sdscat(sdsdup(manager->checkpoint_file_path), ".bak");
         aos_info_log("start switch checkpoint index file %s \n", manager->checkpoint_file_path);
         FILE * tmpFile = log_sys_fopen(tmpFilePath, "wb+");
         if (tmpFile == NULL)
+        {
+            sdsfree(tmpFilePath);
             return -1;
+        }
         if (1 !=
             fwrite((const void *)(&manager->checkpoint), sizeof(log_persistent_checkpoint), 1, tmpFile))
         {
             fclose(tmpFile);
+            sdsfree(tmpFilePath);
             return -2;
         }
         if (fclose(tmpFile) != 0)
+        {
+            sdsfree(tmpFilePath);
             return -3;
-        if (rename(tmpFilePath, manager->checkpoint_file_path) != 0 )
+        }
+        if (log_sys_rename(tmpFilePath, manager->checkpoint_file_path) != 0)
+        {
+            sdsfree(tmpFilePath);
             return -4;
+        }
+        sdsfree(tmpFilePath);
         manager->checkpoint_file_size = sizeof(log_persistent_checkpoint);
         return 0;
     }
@@ -121,14 +131,24 @@ void on_log_persistent_manager_send_done_uuid(const char * config_name,
     {
         return;
     }
+    CS_ENTER(manager->lock);
     if (manager->is_invalid)
     {
+        CS_LEAVE(manager->lock);
         return;
     }
     if (startId < 0 || endId < 0 || startId > endId || endId - startId > 1024 * 1024)
     {
         aos_fatal_log("invalid id range %lld %lld", startId, endId);
         manager->is_invalid = 1;
+        CS_LEAVE(manager->lock);
+        return;
+    }
+
+    // ignore stale callbacks whose UUID range precedes the current checkpoint (e.g. after reset)
+    if (endId < manager->checkpoint.start_log_uuid)
+    {
+        CS_LEAVE(manager->lock);
         return;
     }
 
@@ -141,9 +161,9 @@ void on_log_persistent_manager_send_done_uuid(const char * config_name,
                       startId,
                       manager->checkpoint.start_log_uuid);
         manager->is_invalid = 1;
+        CS_LEAVE(manager->lock);
         return;
     }
-    CS_ENTER(manager->lock);
 
     uint64_t last_offset = manager->checkpoint.start_file_offset;
     manager->checkpoint.start_file_offset = manager->in_buffer_log_offsets[endId % manager->config->maxPersistentLogCount];
@@ -162,32 +182,66 @@ void on_log_persistent_manager_send_done_uuid(const char * config_name,
 }
 
 
-static void log_persistent_manager_init(log_persistent_manager * manager, log_producer_config *config)
+static void log_persistent_manager_init_fields(log_persistent_manager * manager, log_producer_config *config)
 {
-    memset(manager, 0, sizeof(log_persistent_manager));
+    memset(&(manager->checkpoint), 0, sizeof(log_persistent_checkpoint));
     manager->builder = log_group_create();
     manager->checkpoint.start_log_uuid = (int64_t)(time(NULL)) * 1000LL * 1000LL * 1000LL;
     manager->checkpoint.now_log_uuid = manager->checkpoint.start_log_uuid;
     manager->config = config;
-    manager->lock = CreateCriticalSection();
+    manager->is_invalid = 0;
+    manager->first_checkpoint_saved = 0;
+    manager->checkpoint_file_ptr = NULL;
+    manager->checkpoint_file_size = 0;
     manager->checkpoint_file_path = sdscat(sdsdup(config->persistentFilePath), ".idx");
     manager->in_buffer_log_offsets = (uint64_t *)malloc(sizeof(uint64_t) * config->maxPersistentLogCount);
     memset(manager->in_buffer_log_offsets, 0, sizeof(uint64_t) * config->maxPersistentLogCount);
     manager->ring_file = log_ring_file_open(config->persistentFilePath, config->maxPersistentFileCount, config->maxPersistentFileSize, config->forceFlushDisk);
 }
 
-static void log_persistent_manager_clear(log_persistent_manager * manager)
+static void log_persistent_manager_clear_fields(log_persistent_manager * manager)
 {
-    log_group_destroy(manager->builder);
-    ReleaseCriticalSection(manager->lock);
+    if (manager->builder != NULL)
+    {
+        log_group_destroy(manager->builder);
+        manager->builder = NULL;
+    }
     if (manager->checkpoint_file_ptr != NULL)
     {
         fclose(manager->checkpoint_file_ptr);
         manager->checkpoint_file_ptr = NULL;
     }
-    free(manager->in_buffer_log_offsets);
-    sdsfree(manager->checkpoint_file_path);
-    log_ring_file_close(manager->ring_file);
+    if (manager->in_buffer_log_offsets != NULL)
+    {
+        free(manager->in_buffer_log_offsets);
+        manager->in_buffer_log_offsets = NULL;
+    }
+    if (manager->checkpoint_file_path != NULL)
+    {
+        sdsfree(manager->checkpoint_file_path);
+        manager->checkpoint_file_path = NULL;
+    }
+    if (manager->ring_file != NULL)
+    {
+        log_ring_file_close(manager->ring_file);
+        manager->ring_file = NULL;
+    }
+    manager->checkpoint_file_size = 0;
+    manager->first_checkpoint_saved = 0;
+}
+
+static void log_persistent_manager_init(log_persistent_manager * manager, log_producer_config *config)
+{
+    memset(manager, 0, sizeof(log_persistent_manager));
+    manager->lock = CreateCriticalSection();
+    log_persistent_manager_init_fields(manager, config);
+}
+
+static void log_persistent_manager_clear(log_persistent_manager * manager)
+{
+    log_persistent_manager_clear_fields(manager);
+    ReleaseCriticalSection(manager->lock);
+    manager->lock = INVALID_CRITSECT;
 }
 
 log_persistent_manager *
@@ -278,7 +332,8 @@ int log_persistent_manager_is_buffer_enough(log_persistent_manager *manager,
 }
 
 static int log_persistent_manager_recover_inner(log_persistent_manager *manager,
-                                                log_producer_manager *producer_manager)
+                                                log_producer_manager *producer_manager,
+                                                int64_t *max_replayed_uuid)
 {
     int rst = recover_log_checkpoint(manager);
     if (rst != 0)
@@ -391,6 +446,10 @@ static int log_persistent_manager_recover_inner(log_persistent_manager *manager,
         }
 
         logUUID = header.log_uuid;
+        if (max_replayed_uuid != NULL && logUUID > *max_replayed_uuid)
+        {
+            *max_replayed_uuid = logUUID;
+        }
         fileOffset += header.log_size + sizeof(log_persistent_item_header);
         manager->in_buffer_log_offsets[header.log_uuid % manager->config->maxPersistentLogCount] = fileOffset;
 
@@ -451,13 +510,21 @@ static int log_persistent_manager_recover_inner(log_persistent_manager *manager,
     return rst;
 }
 
-static void log_persistent_manager_reset(log_persistent_manager * manager)
+static void log_persistent_manager_reset(log_persistent_manager * manager, int64_t min_next_uuid)
 {
     log_producer_config * config = manager->config;
-    log_persistent_manager_clear(manager);
-    log_persistent_manager_init(manager, config);
-    manager->checkpoint.start_log_uuid = (int64_t)(time(NULL)) * 1000LL * 1000LL * 1000LL + 500LL * 1000LL * 1000LL;
-    manager->checkpoint.now_log_uuid = manager->checkpoint.start_log_uuid;
+    // Caller must hold manager->lock; preserve manager->lock across reset.
+    log_persistent_manager_clear_fields(manager);
+    log_persistent_manager_init_fields(manager, config);
+    // Remove corrupted or stale checkpoint index file before starting fresh.
+    log_sys_remove(manager->checkpoint_file_path);
+    int64_t next_uuid = (int64_t)(time(NULL)) * 1000LL * 1000LL * 1000LL + 500LL * 1000LL * 1000LL;
+    if (next_uuid < min_next_uuid)
+    {
+        next_uuid = min_next_uuid;
+    }
+    manager->checkpoint.start_log_uuid = next_uuid;
+    manager->checkpoint.now_log_uuid = next_uuid;
     manager->is_invalid = 0;
 }
 
@@ -468,12 +535,21 @@ int log_persistent_manager_recover(log_persistent_manager *manager,
                  manager->config->project,
                  manager->config->logstore);
     CS_ENTER(manager->lock);
-    int rst = log_persistent_manager_recover_inner(manager, producer_manager);
+    int64_t max_replayed_uuid = -1;
+    int rst = log_persistent_manager_recover_inner(manager, producer_manager, &max_replayed_uuid);
     if (rst != 0)
     {
-        // if recover failed, reset persistent manager
+        // Flush any partial builder populated during failed recovery so post-reset logs
+        // are not merged with pre-reset UUIDs in the same log group.
+        _push_last_loggroup(producer_manager);
+        int64_t min_next_uuid = manager->checkpoint.now_log_uuid + 1;
+        if (max_replayed_uuid >= 0 && max_replayed_uuid + 1 > min_next_uuid)
+        {
+            min_next_uuid = max_replayed_uuid + 1;
+        }
+        // if recover failed, reset persistent manager without destroying manager->lock
         manager->is_invalid = 1;
-        log_persistent_manager_reset(manager);
+        log_persistent_manager_reset(manager, min_next_uuid);
     }
     else
     {

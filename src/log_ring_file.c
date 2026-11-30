@@ -29,8 +29,7 @@ static int log_ring_file_open_fd(log_ring_file *file, uint64_t offset, int32_t f
         file->nowFD = -1;
     }
     file->fileRemoveFlags[fileIndex] = 0;
-    char filePath[256] = {0};
-    snprintf(filePath, 255, "%s_%03d", file->filePath, fileIndex);
+    sds filePath = sdscatprintf(sdsempty(), "%s_%03d", file->filePath, fileIndex);
     int openFlag = O_RDWR|O_CREAT;
     if (file->syncWrite)
     {
@@ -43,8 +42,10 @@ static int log_ring_file_open_fd(log_ring_file *file, uint64_t offset, int32_t f
     if (file->nowFD < 0)
     {
         aos_error_log("open file failed %s, error %s", filePath, strerror(errno));
+        sdsfree(filePath);
         return -1;
     }
+    sdsfree(filePath);
     if (fileOffset != 0)
     {
         lseek(file->nowFD, fileOffset, SEEK_SET);
@@ -105,7 +106,7 @@ int log_ring_file_write_single(log_ring_file *file, uint64_t offset,
     while (nowOffset < buffer_size)
     {
         get_ring_file_offset(file, offset + nowOffset, &fileIndex, &fileOffset);
-        if (log_ring_file_open_fd(file, offset, fileIndex, fileOffset) != 0)
+        if (log_ring_file_open_fd(file, offset + nowOffset, fileIndex, fileOffset) != 0)
         {
             return -1;
         }
@@ -177,7 +178,7 @@ int log_ring_file_read(log_ring_file *file, uint64_t offset, void *buffer,
     while (nowOffset < buffer_size)
     {
         get_ring_file_offset(file, offset + nowOffset, &fileIndex, &fileOffset);
-        if (log_ring_file_open_fd(file, offset, fileIndex, fileOffset) != 0)
+        if (log_ring_file_open_fd(file, offset + nowOffset, fileIndex, fileOffset) != 0)
         {
             return -1;
         }
@@ -210,8 +211,8 @@ int log_ring_file_read(log_ring_file *file, uint64_t offset, void *buffer,
                           strerror(errno));
             return -1;
         }
-        nowOffset += file->maxFileSize - fileOffset;
-        file->nowOffset += file->maxFileSize - fileOffset;
+        nowOffset += rst;
+        file->nowOffset += rst;
     }
     return buffer_size;
 }
@@ -231,10 +232,10 @@ void log_ring_file_remove_file(log_ring_file *file, int32_t fileIndex)
     {
         return;
     }
-    char filePath[256] = {0};
-    snprintf(filePath, 255, "%s_%03d", file->filePath, fileIndex);
-    remove(filePath);
+    sds filePath = sdscatprintf(sdsempty(), "%s_%03d", file->filePath, fileIndex);
+    log_sys_remove(filePath);
     aos_info_log("remove file %s", filePath);
+    sdsfree(filePath);
     file->fileRemoveFlags[fileIndex] = 1;
 }
 
