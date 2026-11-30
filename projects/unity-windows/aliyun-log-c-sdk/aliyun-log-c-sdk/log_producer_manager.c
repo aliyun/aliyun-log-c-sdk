@@ -249,23 +249,7 @@ void * log_producer_flush_thread(void * param)
     return 0;
 }
 
-void start_log_producer_send_threads(log_producer_manager * producer_manager)
-{
-    if (producer_manager == NULL || producer_manager->send_threads == NULL)
-    {
-        return;
-    }
-    int32_t threadId = 0;
-    for (; threadId < producer_manager->producer_config->sendThreadCount; ++threadId)
-    {
-        if (!producer_manager->send_threads[threadId])
-        {
-            THREAD_INIT(producer_manager->send_threads[threadId], log_producer_send_thread, producer_manager);
-        }
-    }
-}
-
-static log_producer_manager * create_log_producer_manager_internal(log_producer_config * producer_config, int start_send_threads)
+log_producer_manager * create_log_producer_manager(log_producer_config * producer_config)
 {
     aos_debug_log("create log producer manager : %s", producer_config->logstore);
     log_producer_manager * producer_manager = (log_producer_manager *)malloc(sizeof(log_producer_manager));
@@ -293,9 +277,10 @@ static log_producer_manager * create_log_producer_manager_internal(log_producer_
         producer_manager->send_threads = (THREAD *)malloc(sizeof(THREAD) * producer_config->sendThreadCount);
         memset(producer_manager->send_threads, 0, sizeof(THREAD) * producer_config->sendThreadCount);
         producer_manager->sender_data_queue = log_queue_create(base_queue_size * 2);
-        if (start_send_threads)
+        int32_t threadId = 0;
+        for (; threadId < producer_manager->producer_config->sendThreadCount; ++threadId)
         {
-            start_log_producer_send_threads(producer_manager);
+            THREAD_INIT(producer_manager->send_threads[threadId], log_producer_send_thread, producer_manager);
         }
     }
 
@@ -334,16 +319,6 @@ static log_producer_manager * create_log_producer_manager_internal(log_producer_
         producer_manager->pack_prefix[i] = '\0';
     }
     return producer_manager;
-}
-
-log_producer_manager * create_log_producer_manager(log_producer_config * producer_config)
-{
-    return create_log_producer_manager_internal(producer_config, 1);
-}
-
-log_producer_manager * create_log_producer_manager_without_send_threads(log_producer_config * producer_config)
-{
-    return create_log_producer_manager_internal(producer_config, 0);
 }
 
 

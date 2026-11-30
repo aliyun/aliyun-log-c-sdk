@@ -46,8 +46,6 @@ typedef struct _log_producer_manager
 }log_producer_manager;
 
 extern log_producer_manager * create_log_producer_manager(log_producer_config * producer_config);
-extern log_producer_manager * create_log_producer_manager_without_send_threads(log_producer_config * producer_config);
-extern void start_log_producer_send_threads(log_producer_manager * producer_manager);
 extern void _push_last_loggroup(log_producer_manager * manager);
 extern void destroy_log_producer_manager(log_producer_manager * manager);
 

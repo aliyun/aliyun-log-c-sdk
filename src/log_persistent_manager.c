@@ -11,6 +11,14 @@
 
 #define MAX_CHECKPOINT_FILE_SIZE (sizeof(log_persistent_checkpoint) * 1024)
 #define LOG_PERSISTENT_HEADER_MAGIC (0xf7216a5b76df67f5)
+#ifdef _WIN32
+// Version 1 marks Windows binary-mode (_O_BINARY) persistent storage so legacy
+// text-mode (version 0) files are safely reset on upgrade instead of sending
+// CRLF-corrupted protobuf payloads.
+#define LOG_PERSISTENT_CHECKPOINT_VERSION 1
+#else
+#define LOG_PERSISTENT_CHECKPOINT_VERSION 0
+#endif
 
 static int32_t is_valid_log_checkpoint(log_persistent_checkpoint * checkpoint)
 {
@@ -51,6 +59,17 @@ static int32_t recover_log_checkpoint(log_persistent_manager * manager)
         fclose(tmpFile);
         return -3;
     }
+#ifdef _WIN32
+    if (checkpoint.version < LOG_PERSISTENT_CHECKPOINT_VERSION)
+    {
+        aos_warn_log("project %s, logstore %s, legacy windows text-mode checkpoint detected (version %llu), resetting persistent storage",
+                     manager->config->project,
+                     manager->config->logstore,
+                     (unsigned long long)checkpoint.version);
+        fclose(tmpFile);
+        return -5;
+    }
+#endif
     fclose(tmpFile);
     manager->checkpoint = checkpoint;
     manager->checkpoint_file_size = pos;
@@ -187,6 +206,7 @@ void on_log_persistent_manager_send_done_uuid(const char * config_name,
 static void log_persistent_manager_init_fields(log_persistent_manager * manager, log_producer_config *config)
 {
     memset(&(manager->checkpoint), 0, sizeof(log_persistent_checkpoint));
+    manager->checkpoint.version = LOG_PERSISTENT_CHECKPOINT_VERSION;
     manager->builder = log_group_create();
     manager->checkpoint.start_log_uuid = (int64_t)(time(NULL)) * 1000LL * 1000LL * 1000LL;
     manager->checkpoint.now_log_uuid = manager->checkpoint.start_log_uuid;
@@ -335,11 +355,22 @@ int log_persistent_manager_is_buffer_enough(log_persistent_manager *manager,
 
 static int log_persistent_manager_recover_inner(log_persistent_manager *manager,
                                                 log_producer_manager *producer_manager,
-                                                int64_t *max_replayed_uuid)
+                                                int64_t *max_replayed_uuid,
+                                                int *remove_idx)
 {
+    if (remove_idx != NULL)
+    {
+        *remove_idx = 0;
+    }
     int rst = recover_log_checkpoint(manager);
     if (rst != 0)
     {
+        // Only remove .idx when the index file itself is corrupted (-2/-3) or
+        // from an incompatible legacy format (-5), never on transient I/O errors.
+        if (remove_idx != NULL && (rst == -2 || rst == -3 || rst == -5))
+        {
+            *remove_idx = 1;
+        }
         return rst;
     }
 
@@ -512,14 +543,17 @@ static int log_persistent_manager_recover_inner(log_persistent_manager *manager,
     return rst;
 }
 
-static void log_persistent_manager_reset(log_persistent_manager * manager, int64_t min_next_uuid)
+static void log_persistent_manager_reset(log_persistent_manager * manager, int64_t min_next_uuid, int remove_idx)
 {
     log_producer_config * config = manager->config;
     // Caller must hold manager->lock; preserve manager->lock across reset.
     log_persistent_manager_clear_fields(manager);
     log_persistent_manager_init_fields(manager, config);
-    // Remove corrupted or stale checkpoint index file before starting fresh.
-    log_sys_remove(manager->checkpoint_file_path);
+    if (remove_idx)
+    {
+        // Remove corrupted or legacy checkpoint index file before starting fresh.
+        log_sys_remove(manager->checkpoint_file_path);
+    }
     int64_t next_uuid = (int64_t)(time(NULL)) * 1000LL * 1000LL * 1000LL + 500LL * 1000LL * 1000LL;
     if (next_uuid < min_next_uuid)
     {
@@ -538,7 +572,8 @@ int log_persistent_manager_recover(log_persistent_manager *manager,
                  manager->config->logstore);
     CS_ENTER(manager->lock);
     int64_t max_replayed_uuid = -1;
-    int rst = log_persistent_manager_recover_inner(manager, producer_manager, &max_replayed_uuid);
+    int remove_idx = 0;
+    int rst = log_persistent_manager_recover_inner(manager, producer_manager, &max_replayed_uuid, &remove_idx);
     if (rst != 0)
     {
         // Flush any partial builder populated during failed recovery so post-reset logs
@@ -551,7 +586,7 @@ int log_persistent_manager_recover(log_persistent_manager *manager,
         }
         // if recover failed, reset persistent manager without destroying manager->lock
         manager->is_invalid = 1;
-        log_persistent_manager_reset(manager, min_next_uuid);
+        log_persistent_manager_reset(manager, min_next_uuid, remove_idx);
     }
     else
     {

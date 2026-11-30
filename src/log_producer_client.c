@@ -67,15 +67,7 @@ log_producer * create_log_producer(log_producer_config * config, on_log_producer
     producer_client_private * client_private = (producer_client_private *)malloc(sizeof(producer_client_private));
     producer_client->private_data = client_private;
     client_private->producer_config = config;
-    int persistent_enabled = log_producer_persistent_config_is_enabled(config);
-    if (persistent_enabled)
-    {
-        client_private->producer_manager = create_log_producer_manager_without_send_threads(config);
-    }
-    else
-    {
-        client_private->producer_manager = create_log_producer_manager(config);
-    }
+    client_private->producer_manager = create_log_producer_manager(config);
     client_private->producer_manager->send_done_function = send_done_function;
     client_private->producer_manager->user_param = user_param;
     client_private->persistent_manager = create_log_persistent_manager(config);
@@ -97,10 +89,6 @@ log_producer * create_log_producer(log_producer_config * config, on_log_producer
                           config->project,
                           config->logstore);
         }
-    }
-    if (persistent_enabled)
-    {
-        start_log_producer_send_threads(client_private->producer_manager);
     }
 
     aos_debug_log("create producer client success, config : %s", config->logstore);
