@@ -352,7 +352,7 @@ post_log_result * post_logs_from_lz4buf(const char *endpoint, const char * acces
                 headers=curl_slist_append(headers, tokenHeader);
                 sdsfree(tokenHeader);
             }
-            headers=curl_slist_append(headers, "x-log-signaturemethod:hmac-sha1");
+            headers=curl_slist_append(headers, "x-log-signaturemethod:hmac-sha256");
             sds headerTime = sdsnew("Date:");
             headerTime = sdscat(headerTime, nowTime);
             headers=curl_slist_append(headers, headerTime);
@@ -372,31 +372,31 @@ post_log_result * post_logs_from_lz4buf(const char *endpoint, const char * acces
             headerHost = sdscatprintf(headerHost, "Host:%s.%s", project, endpoint);
             headers=curl_slist_append(headers, headerHost);
 
-            char sha1Buf[65];
-            sha1Buf[64] = '\0';
+            char sigBuf[65];
+            sigBuf[64] = '\0';
 
             sds sigContent = sdsnewEmpty(512);
             if (stsToken == NULL)
             {
                 sigContent = sdscatprintf(sigContent,
-                                          "POST\n%s\napplication/x-protobuf\n%s\nx-log-apiversion:0.6.0\nx-log-bodyrawsize:%d\n%sx-log-signaturemethod:hmac-sha1\n/logstores/%s/shards/lb",
+                                          "POST\n%s\napplication/x-protobuf\n%s\nx-log-apiversion:0.6.0\nx-log-bodyrawsize:%d\n%sx-log-signaturemethod:hmac-sha256\n/logstores/%s/shards/lb",
                                           md5Buf, nowTime, (int)buffer->raw_length, compress_type_str, logstore);
             }
             else
             {
                 sigContent = sdscatprintf(sigContent,
-                                          "POST\n%s\napplication/x-protobuf\n%s\nx-acs-security-token:%s\nx-log-apiversion:0.6.0\nx-log-bodyrawsize:%d\n%sx-log-signaturemethod:hmac-sha1\n/logstores/%s/shards/lb",
+                                          "POST\n%s\napplication/x-protobuf\n%s\nx-acs-security-token:%s\nx-log-apiversion:0.6.0\nx-log-bodyrawsize:%d\n%sx-log-signaturemethod:hmac-sha256\n/logstores/%s/shards/lb",
                                           md5Buf, nowTime, stsToken, (int)buffer->raw_length, compress_type_str, logstore);
             }
 
             //puts("#######################");
             //puts(sigContent);
 
-            int destLen = signature_to_base64(sigContent, sdslen(sigContent), accessKey, strlen(accessKey), sha1Buf);
-            sha1Buf[destLen] = '\0';
-            //puts(sha1Buf);
+            int destLen = signature_to_base64(sigContent, sdslen(sigContent), accessKey, strlen(accessKey), sigBuf);
+            sigBuf[destLen] = '\0';
+            //puts(sigBuf);
             sds headerSig = sdsnewEmpty(256);
-            headerSig = sdscatprintf(headerSig, "Authorization:LOG %s:%s", accesskeyId, sha1Buf);
+            headerSig = sdscatprintf(headerSig, "Authorization:LOG %s:%s", accesskeyId, sigBuf);
             //puts(headerSig);
             headers=curl_slist_append(headers, headerSig);
             
