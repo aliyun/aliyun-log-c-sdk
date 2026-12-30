@@ -106,12 +106,26 @@ void post_logs_with_http_cont_lz4_log_option()
             printf("serialize_to_proto_buf_with_malloc_lz4 failed\n");
             exit(1);
         }
-        post_log_result * rst = post_logs_from_lz4buf_with_client(http_client,
-                                                 LOG_ENDPOINT, ACCESS_KEY_ID,
-                                                 ACCESS_KEY_SECRET, NULL,
-                                                 PROJECT_NAME, LOGSTORE_NAME,
-                                                 pLZ4Buf, &option,
-                                                 AUTH_VERSION_1, NULL);
+        post_log_result * rst = NULL;
+        if (i == 0)
+        {
+            // without connection reuse (short-lived connection per request)
+            rst = post_logs_from_lz4buf(LOG_ENDPOINT, ACCESS_KEY_ID,
+                                        ACCESS_KEY_SECRET, NULL,
+                                        PROJECT_NAME, LOGSTORE_NAME,
+                                        pLZ4Buf, &option,
+                                        AUTH_VERSION_1, NULL);
+        }
+        else
+        {
+            // with connection reuse (thread-safe; pass NULL client for short-lived connection)
+            rst = post_logs_from_lz4buf_with_client(http_client,
+                                                    LOG_ENDPOINT, ACCESS_KEY_ID,
+                                                    ACCESS_KEY_SECRET, NULL,
+                                                    PROJECT_NAME, LOGSTORE_NAME,
+                                                    pLZ4Buf, &option,
+                                                    AUTH_VERSION_1, NULL);
+        }
         printf("result %d %d \n", i, rst->statusCode);
         if (rst->errorMessage != NULL)
         {
