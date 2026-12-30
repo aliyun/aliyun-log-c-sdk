@@ -33,7 +33,7 @@ log_producer_client_add_log(client, 4, "key1", "value1", "key2", "value2");
 destroy_log_producer(producer);
 ```
 
-完整示例可参见 [log_connection_reuse_sample.c](log_connection_reuse_sample.c)。
+完整示例可参见 [log_producer_sample.c](log_producer_sample.c)。
 
 ## 2. 参数与默认值说明
 

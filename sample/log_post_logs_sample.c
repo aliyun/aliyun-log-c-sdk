@@ -14,6 +14,10 @@ void post_logs_with_http_cont_lz4_log_option()
 
     sls_log_init(LOG_GLOBAL_ALL);
 
+    // optional: create a thread-safe log_http_client (NULL uses defaults: max_idle_conns=8, max_idle_sec=55, max_lifetime_sec=300)
+    // to reuse connections across calls; pass NULL (or use post_logs_from_lz4buf) for short-lived connections
+    log_http_client * http_client = log_http_client_create(NULL);
+
     int i = 0;
     for (i = 0; i < 10; ++i)
     {
@@ -102,7 +106,8 @@ void post_logs_with_http_cont_lz4_log_option()
             printf("serialize_to_proto_buf_with_malloc_lz4 failed\n");
             exit(1);
         }
-        post_log_result * rst = post_logs_from_lz4buf(LOG_ENDPOINT, ACCESS_KEY_ID,
+        post_log_result * rst = post_logs_from_lz4buf_with_client(http_client,
+                                                 LOG_ENDPOINT, ACCESS_KEY_ID,
                                                  ACCESS_KEY_SECRET, NULL,
                                                  PROJECT_NAME, LOGSTORE_NAME,
                                                  pLZ4Buf, &option,
@@ -121,6 +126,8 @@ void post_logs_with_http_cont_lz4_log_option()
         free_lz4_log_buf(pLZ4Buf);
     }
 
+    // must destroy log_http_client before sls_log_destroy()
+    log_http_client_destroy(http_client);
     sls_log_destroy();
 }
 

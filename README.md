@@ -152,7 +152,7 @@ log_producer_config_set_max_idle_sec(config, 55);
 log_producer_config_set_max_lifetime_sec(config, 300);
 ```
 
-更多说明与完整示例请参考 [连接复用使用说明](sample/ConnectionReuse.md) 和 [log_connection_reuse_sample.c](sample/log_connection_reuse_sample.c)。
+更多说明与完整示例请参考 [连接复用使用说明](sample/ConnectionReuse.md) 和 [log_producer_sample.c](sample/log_producer_sample.c)。
 
 
 
