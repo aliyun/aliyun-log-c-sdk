@@ -22,6 +22,10 @@ static void _set_default_producer_config(log_producer_config * pConfig)
     pConfig->destroyFlusherWaitTimeoutSec = 1;
     pConfig->compressType = LOG_COMPRESS_LZ4;
     pConfig->using_https = 0;
+    pConfig->reuse_connection = 0;
+    pConfig->max_idle_conns = 0;
+    pConfig->max_idle_sec = 0;
+    pConfig->max_lifetime_sec = 0;
 }
 
 
@@ -517,4 +521,40 @@ void log_producer_config_set_credentials_userdata(log_producer_config* config, v
         return;
     }
     config->credentials_userdata = userdata;
+}
+
+void log_producer_config_set_reuse_connection(log_producer_config * config, int32_t reuse_connection)
+{
+    if (config == NULL)
+    {
+        return;
+    }
+    config->reuse_connection = reuse_connection ? 1 : 0;
+}
+
+void log_producer_config_set_max_idle_conns(log_producer_config * config, int32_t max_idle_conns)
+{
+    if (config == NULL || max_idle_conns < 0)
+    {
+        return;
+    }
+    config->max_idle_conns = max_idle_conns;
+}
+
+void log_producer_config_set_max_idle_sec(log_producer_config * config, int32_t max_idle_sec)
+{
+    if (config == NULL || max_idle_sec < 0)
+    {
+        return;
+    }
+    config->max_idle_sec = max_idle_sec;
+}
+
+void log_producer_config_set_max_lifetime_sec(log_producer_config * config, int32_t max_lifetime_sec)
+{
+    if (config == NULL || max_lifetime_sec < 0)
+    {
+        return;
+    }
+    config->max_lifetime_sec = max_lifetime_sec;
 }

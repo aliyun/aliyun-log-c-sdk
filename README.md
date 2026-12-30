@@ -129,12 +129,41 @@ C Producer使用curl进行网络操作，您需要确认这些库已经安装，
 | destroy_flusher_wait_sec | flusher线程销毁最大等待时间 | 整数，单位秒，默认为1 |
 | destroy_sender_wait_sec | sender线程池销毁最大等待时间 | 整数，单位秒，默认为1 |
 | compress_type | 压缩类型 | 枚举值，默认为lz4。 |
+| reuse_connection | 是否开启 HTTP 连接复用（支持 `log_producer_config_set_reuse_connection`；直调 `post_logs_from_lz4buf_with_client` 也可传入 `log_http_client` 复用） | 整数形式，0 关闭（默认），非 0 开启。 |
+| max_idle_conns | 开启连接复用时连接池最大空闲连接数 | 整数形式，<= 0 使用默认值（默认 8；Producer 未显式设置且 `send_thread_count > 8` 时取 `send_thread_count`）。 |
+| max_idle_sec | 开启连接复用时单条空闲连接的最大空闲秒数 | 整数形式，<= 0 使用默认值（55 秒）。 |
+| max_lifetime_sec | 开启连接复用时单条连接自创建起的最大存活秒数（防止 SLB 长连接粘滞） | 整数形式，<= 0 使用默认值（300 秒）。 |
 ### 相关限制
 * C Producer销毁时，会尽可能将缓存中的数据发送出去，若您不对未发送的数据进行处理，则有一定概率丢失数据。处理方法参见[程序可靠退出方案](save_send_buffer.md)
 * C Producer销毁的最长时间可能为 `send_timeout_sec` + `destroy_flusher_wait_sec` + `destroy_sender_wait_sec`
 ### 样例代码
 
 请参考`sample`目录中的`log_producer_sample.c`。
+
+### 连接复用（可选）
+
+HTTP 连接复用默认关闭，兼容低版本 libcurl（7.29.0+）。支持以下两种开启方式：
+
+- **Producer 模式开启**：
+```c
+log_producer_config_set_reuse_connection(config, 1);
+// 可选调优（默认 max_idle_conns=8，max_idle_sec=55，max_lifetime_sec=300）
+log_producer_config_set_max_idle_conns(config, 8);
+log_producer_config_set_max_idle_sec(config, 55);
+log_producer_config_set_max_lifetime_sec(config, 300);
+```
+
+- **底层直调 `post_logs_from_lz4buf_with_client` 开启**（线程安全，可多线程共享同一句柄；原 `post_logs_from_lz4buf` 保持不变）：
+```c
+log_http_client * client = log_http_client_create(NULL); // NULL 使用默认参数
+post_log_result * rst = post_logs_from_lz4buf_with_client(
+    client, endpoint, ak_id, ak_secret, sts_token,
+    project, logstore, buf, &option, AUTH_VERSION_1, NULL);
+post_log_result_destroy(rst);
+log_http_client_destroy(client); // 必须在 sls_log_destroy() 之前调用
+```
+
+更多说明与多线程完整示例请参考 [连接复用使用说明](sample/ConnectionReuse.md) 和 [log_connection_reuse_sample.c](sample/log_connection_reuse_sample.c)。
 
 
 

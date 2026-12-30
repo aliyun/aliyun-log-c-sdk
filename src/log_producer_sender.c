@@ -323,11 +323,12 @@ void * log_producer_send_fun(void * param)
         sds stsToken = NULL;
         _get_credentials_for_sign(producer_manager, &accessKeyId, &accessKey, &stsToken);
 
-        post_log_result * rst = post_logs_from_lz4buf(config->endpoint, accessKeyId,
-                                                      accessKey, stsToken,
-                                                      config->project, config->logstore,
-                                                      send_buf, &option,
-                                                      config->authVersion, config->region);
+        post_log_result * rst = post_logs_from_lz4buf_with_client(producer_manager->http_client,
+                                                                  config->endpoint, accessKeyId,
+                                                                  accessKey, stsToken,
+                                                                  config->project, config->logstore,
+                                                                  send_buf, &option,
+                                                                  config->authVersion, config->region);
         sdsfree(accessKeyId);
         sdsfree(accessKey);
         sdsfree(stsToken);
