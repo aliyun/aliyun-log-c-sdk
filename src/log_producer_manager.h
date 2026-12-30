@@ -13,6 +13,7 @@ LOG_CPP_START
 #include "log_builder.h"
 #include "log_queue.h"
 #include "log_multi_thread.h"
+#include "log_api.h"
 
 typedef struct _log_producer_manager
 {
@@ -42,6 +43,9 @@ typedef struct _log_producer_manager
     log_producer_credentials * current_credentials;
     CRITICALSECTION credentials_lock;
     volatile int64_t last_credentials_fetch_time;
+
+    // Optional HTTP connection pool
+    log_http_client * http_client;
 }log_producer_manager;
 
 extern log_producer_manager * create_log_producer_manager(log_producer_config * producer_config);

@@ -8,6 +8,7 @@
 #include <time.h>
 #include <openssl/hmac.h>
 #include <openssl/sha.h>
+#include "log_multi_thread.h"
 
 #ifndef CURL_VERSION_BITS
 #define CURL_VERSION_BITS(x,y,z) ((x)<<16|(y)<<8|(z))
@@ -21,6 +22,277 @@
 #if CURL_AT_LEAST_VERSION(7, 49, 0)
 #define SLS_HAS_CONNECT_TO 1
 #endif
+
+#define LOG_HTTP_CLIENT_DEFAULT_TCP_KEEPIDLE_SEC 30
+#define LOG_HTTP_CLIENT_DEFAULT_TCP_KEEPINTVL_SEC 15
+
+typedef struct _log_http_conn_node
+{
+    CURL * curl;
+    int64_t created_at;
+    int64_t last_used_at;
+    struct _log_http_conn_node * prev;
+    struct _log_http_conn_node * next;
+} log_http_conn_node;
+
+struct _log_http_client
+{
+    CRITICALSECTION lock;
+    log_http_conn_node * idle_head;
+    log_http_conn_node * idle_tail;
+    int idle_count;
+    int max_idle_conns;
+    int max_idle_sec;
+    int max_lifetime_sec;
+};
+
+static int64_t _log_monotonic_sec(void)
+{
+#if defined(WIN32)
+    return (int64_t)(GetTickCount() / 1000);
+#elif defined(CLOCK_MONOTONIC)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+    {
+        return (int64_t)ts.tv_sec;
+    }
+    return (int64_t)time(NULL);
+#else
+    return (int64_t)time(NULL);
+#endif
+}
+
+static int _log_http_conn_is_expired(const log_http_client * client, const log_http_conn_node * node, int64_t now)
+{
+    if (now < node->last_used_at || (now - node->last_used_at) >= client->max_idle_sec)
+    {
+        return 1;
+    }
+    if (now < node->created_at || (now - node->created_at) >= client->max_lifetime_sec)
+    {
+        return 1;
+    }
+    return 0;
+}
+
+static void _log_http_conn_list_cleanup(log_http_conn_node * head)
+{
+    while (head != NULL)
+    {
+        log_http_conn_node * next = head->next;
+        if (head->curl != NULL)
+        {
+            curl_easy_cleanup(head->curl);
+        }
+        free(head);
+        head = next;
+    }
+}
+
+log_http_client * log_http_client_create(const log_http_client_option * option)
+{
+    log_http_client * client = (log_http_client *)malloc(sizeof(log_http_client));
+    if (client == NULL)
+    {
+        return NULL;
+    }
+    memset(client, 0, sizeof(log_http_client));
+    client->max_idle_conns = (option != NULL && option->max_idle_conns > 0)
+        ? option->max_idle_conns
+        : LOG_HTTP_CLIENT_DEFAULT_MAX_IDLE_CONNS;
+    client->max_idle_sec = (option != NULL && option->max_idle_sec > 0)
+        ? option->max_idle_sec
+        : LOG_HTTP_CLIENT_DEFAULT_MAX_IDLE_SEC;
+    client->max_lifetime_sec = (option != NULL && option->max_lifetime_sec > 0)
+        ? option->max_lifetime_sec
+        : LOG_HTTP_CLIENT_DEFAULT_MAX_LIFETIME_SEC;
+    client->lock = CreateCriticalSection();
+    return client;
+}
+
+void log_http_client_destroy(log_http_client * client)
+{
+    if (client == NULL)
+    {
+        return;
+    }
+    log_http_conn_node * detached = NULL;
+    CS_ENTER(client->lock);
+    detached = client->idle_head;
+    client->idle_head = NULL;
+    client->idle_tail = NULL;
+    client->idle_count = 0;
+    CS_LEAVE(client->lock);
+
+    _log_http_conn_list_cleanup(detached);
+    DeleteCriticalSection(client->lock);
+    free(client);
+}
+
+void log_http_client_evict_idle(log_http_client * client)
+{
+    if (client == NULL)
+    {
+        return;
+    }
+    int64_t now = _log_monotonic_sec();
+    log_http_conn_node * expired = NULL;
+
+    CS_ENTER(client->lock);
+    log_http_conn_node * node = client->idle_head;
+    while (node != NULL)
+    {
+        log_http_conn_node * next = node->next;
+        if (_log_http_conn_is_expired(client, node, now))
+        {
+            if (node->prev != NULL)
+            {
+                node->prev->next = node->next;
+            }
+            else
+            {
+                client->idle_head = node->next;
+            }
+            if (node->next != NULL)
+            {
+                node->next->prev = node->prev;
+            }
+            else
+            {
+                client->idle_tail = node->prev;
+            }
+            client->idle_count--;
+            node->prev = NULL;
+            node->next = expired;
+            expired = node;
+        }
+        node = next;
+    }
+    CS_LEAVE(client->lock);
+
+    _log_http_conn_list_cleanup(expired);
+}
+
+static CURL * _log_http_client_acquire(log_http_client * client, int64_t * out_created_at)
+{
+    int64_t now = _log_monotonic_sec();
+    log_http_conn_node * expired = NULL;
+    log_http_conn_node * picked = NULL;
+
+    CS_ENTER(client->lock);
+    while (client->idle_head != NULL)
+    {
+        log_http_conn_node * node = client->idle_head;
+        client->idle_head = node->next;
+        if (client->idle_head != NULL)
+        {
+            client->idle_head->prev = NULL;
+        }
+        else
+        {
+            client->idle_tail = NULL;
+        }
+        client->idle_count--;
+        node->prev = NULL;
+
+        if (_log_http_conn_is_expired(client, node, now))
+        {
+            node->next = expired;
+            expired = node;
+            continue;
+        }
+        node->next = NULL;
+        picked = node;
+        break;
+    }
+    CS_LEAVE(client->lock);
+
+    _log_http_conn_list_cleanup(expired);
+
+    if (picked != NULL)
+    {
+        CURL * curl = picked->curl;
+        *out_created_at = picked->created_at;
+        free(picked);
+        return curl;
+    }
+    *out_created_at = now;
+    return curl_easy_init();
+}
+
+static void _log_http_client_release(log_http_client * client, CURL * curl, int64_t created_at, int healthy)
+{
+    if (curl == NULL)
+    {
+        return;
+    }
+    if (!healthy)
+    {
+        curl_easy_cleanup(curl);
+        return;
+    }
+    int64_t now = _log_monotonic_sec();
+    if (now < created_at || (now - created_at) >= client->max_lifetime_sec)
+    {
+        curl_easy_cleanup(curl);
+        return;
+    }
+
+    curl_easy_reset(curl);
+
+    log_http_conn_node * node = (log_http_conn_node *)malloc(sizeof(log_http_conn_node));
+    if (node == NULL)
+    {
+        curl_easy_cleanup(curl);
+        return;
+    }
+    node->curl = curl;
+    node->created_at = created_at;
+    node->last_used_at = now;
+    node->prev = NULL;
+    node->next = NULL;
+
+    log_http_conn_node * evicted = NULL;
+    CS_ENTER(client->lock);
+    node->next = client->idle_head;
+    if (client->idle_head != NULL)
+    {
+        client->idle_head->prev = node;
+    }
+    else
+    {
+        client->idle_tail = node;
+    }
+    client->idle_head = node;
+    client->idle_count++;
+
+    if (client->idle_count > client->max_idle_conns && client->idle_tail != NULL)
+    {
+        evicted = client->idle_tail;
+        client->idle_tail = evicted->prev;
+        if (client->idle_tail != NULL)
+        {
+            client->idle_tail->next = NULL;
+        }
+        else
+        {
+            client->idle_head = NULL;
+        }
+        client->idle_count--;
+        evicted->prev = NULL;
+        evicted->next = NULL;
+    }
+    CS_LEAVE(client->lock);
+
+    if (evicted != NULL)
+    {
+        if (evicted->curl != NULL)
+        {
+            curl_easy_cleanup(evicted->curl);
+        }
+        free(evicted);
+    }
+}
 
 log_status_t sls_log_init(int32_t log_global_flag)
 {
@@ -168,14 +440,26 @@ void buildSignKey(const char *key, const char *region, const char *date, const c
 
 post_log_result * post_logs_from_lz4buf(const char *endpoint, const char * accesskeyId, const char *accessKey, const char *stsToken, const char *project, const char *logstore, lz4_log_buf * buffer, log_post_option * option, auth_version version, const char *region)
 {
+    return post_logs_from_lz4buf_with_client(NULL, endpoint, accesskeyId, accessKey, stsToken, project, logstore, buffer, option, version, region);
+}
+
+post_log_result * post_logs_from_lz4buf_with_client(log_http_client * client, const char *endpoint, const char * accesskeyId, const char *accessKey, const char *stsToken, const char *project, const char *logstore, lz4_log_buf * buffer, log_post_option * option, auth_version version, const char *region)
+{
     post_log_result * result = (post_log_result *)malloc(sizeof(post_log_result));
     memset(result, 0, sizeof(post_log_result));
-    CURL *curl = curl_easy_init();
+    int64_t handle_created_at = 0;
+    CURL *curl = (client != NULL) ? _log_http_client_acquire(client, &handle_created_at) : curl_easy_init();
     if (curl != NULL)
     {
+        int using_https = (option != NULL) ? option->using_https : 0;
+#if SLS_HAS_CONNECT_TO
+        const char *remote_address = (option != NULL) ? option->remote_address : NULL;
+#endif
+        int compress_type = (option != NULL) ? option->compress_type : LOG_COMPRESS_NONE;
+
         // url
         sds url = NULL;
-        if (option->using_https) {
+        if (using_https) {
             url = sdsnew("https://");
         } else {
             url = sdsnew("http://");
@@ -191,14 +475,14 @@ post_log_result * post_logs_from_lz4buf(const char *endpoint, const char * acces
         curl_easy_setopt(curl, CURLOPT_URL, url);
         struct curl_slist *connect_to = NULL;
 #if SLS_HAS_CONNECT_TO
-        if (option->remote_address != NULL)
+        if (remote_address != NULL)
         {
             // example.com::192.168.1.5:
             sds connect_to_item = sdsnew(project);
             connect_to_item = sdscat(connect_to_item, ".");
             connect_to_item = sdscat(connect_to_item, endpoint);
             connect_to_item = sdscat(connect_to_item, "::");
-            connect_to_item = sdscat(connect_to_item, option->remote_address);
+            connect_to_item = sdscat(connect_to_item, remote_address);
             connect_to_item = sdscat(connect_to_item, ":");
 
             connect_to = curl_slist_append(NULL, connect_to_item);
@@ -222,7 +506,7 @@ post_log_result * post_logs_from_lz4buf(const char *endpoint, const char * acces
         
         const char* compress_type_str = "";
         int is_compressed = 0;
-        switch (option->compress_type)
+        switch (compress_type)
         {
         case LOG_COMPRESS_LZ4:
             headers = curl_slist_append(headers, "x-log-compresstype:lz4");
@@ -237,7 +521,7 @@ post_log_result * post_logs_from_lz4buf(const char *endpoint, const char * acces
         case LOG_COMPRESS_NONE:
             break;
         default:
-            aos_error_log("unsuported compresstype %d", option->compress_type);
+            aos_error_log("unsuported compresstype %d", compress_type);
         }
 
         if (version == AUTH_VERSION_4)
@@ -429,6 +713,21 @@ post_log_result * post_logs_from_lz4buf(const char *endpoint, const char * acces
 
         curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15);
 
+        if (client != NULL)
+        {
+#if CURL_AT_LEAST_VERSION(7, 25, 0)
+            curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+            curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, (long)LOG_HTTP_CLIENT_DEFAULT_TCP_KEEPIDLE_SEC);
+            curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, (long)LOG_HTTP_CLIENT_DEFAULT_TCP_KEEPINTVL_SEC);
+#endif
+#if CURL_AT_LEAST_VERSION(7, 65, 0)
+            curl_easy_setopt(curl, CURLOPT_MAXAGE_CONN, (long)client->max_idle_sec);
+#endif
+#if CURL_AT_LEAST_VERSION(7, 80, 0)
+            curl_easy_setopt(curl, CURLOPT_MAXLIFETIME_CONN, (long)client->max_lifetime_sec);
+#endif
+        }
+
         if (option != NULL)
         {
             // interface
@@ -499,10 +798,17 @@ post_log_result * post_logs_from_lz4buf(const char *endpoint, const char * acces
         result->errorMessage = body;
 
 
+        if (client != NULL)
+        {
+            _log_http_client_release(client, curl, handle_created_at, res == CURLE_OK);
+        }
+        else
+        {
+            /* always cleanup */
+            curl_easy_cleanup(curl);
+        }
         curl_slist_free_all(headers); /* free the list again */
         sdsfree(url);
-        /* always cleanup */
-        curl_easy_cleanup(curl);
         if (connect_to != NULL)
         {
             curl_slist_free_all(connect_to);

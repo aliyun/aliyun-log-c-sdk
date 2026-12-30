@@ -74,6 +74,12 @@ typedef struct _log_producer_config
     on_get_credentials_function credentials_callback;
     void * credentials_userdata;
 
+    // Optional HTTP connection reuse
+    int32_t reuse_connection; // 0 disabled (default), 1 enabled
+    int32_t max_idle_conns;   // <= 0 uses default
+    int32_t max_idle_sec;     // <= 0 uses default (55)
+    int32_t max_lifetime_sec; // <= 0 uses default (300)
+
 }log_producer_config;
 
 
@@ -339,6 +345,34 @@ LOG_EXPORT void log_producer_config_set_credentials_callback(log_producer_config
  * @param userdata user-defined data passed to callback
  */
 LOG_EXPORT void log_producer_config_set_credentials_userdata(log_producer_config * config, void * userdata);
+
+/**
+ * enable or disable HTTP connection reuse, default 0 (disabled)
+ * @param config
+ * @param reuse_connection 0 disabled, non-zero enabled
+ */
+LOG_EXPORT void log_producer_config_set_reuse_connection(log_producer_config * config, int32_t reuse_connection);
+
+/**
+ * set max idle connections in pool when connection reuse is enabled
+ * @param config
+ * @param max_idle_conns <= 0 uses default
+ */
+LOG_EXPORT void log_producer_config_set_max_idle_conns(log_producer_config * config, int32_t max_idle_conns);
+
+/**
+ * set max idle seconds for a cached connection before eviction
+ * @param config
+ * @param max_idle_sec <= 0 uses default (55)
+ */
+LOG_EXPORT void log_producer_config_set_max_idle_sec(log_producer_config * config, int32_t max_idle_sec);
+
+/**
+ * set max lifetime seconds for a cached connection since creation
+ * @param config
+ * @param max_lifetime_sec <= 0 uses default (300)
+ */
+LOG_EXPORT void log_producer_config_set_max_lifetime_sec(log_producer_config * config, int32_t max_lifetime_sec);
 
 
 LOG_CPP_END

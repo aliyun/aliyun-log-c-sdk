@@ -80,6 +80,10 @@ log_producer * create_log_producer_wrapper(on_log_producer_send_done_function on
     // set interface
     log_producer_config_set_net_interface(config, NULL);
 
+    // optional: enable HTTP connection reuse (0 disabled by default, non-zero enabled)
+    // optional tuning: log_producer_config_set_max_idle_conns / _max_idle_sec / _max_lifetime_sec
+    log_producer_config_set_reuse_connection(config, 1);
+
     return create_log_producer(config, on_send_done);
 }
 

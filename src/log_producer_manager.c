@@ -9,6 +9,23 @@
 #include "sds.h"
 
 #define LOG_PRODUCER_FLUSH_INTERVAL_MS 100
+#define LOG_PRODUCER_HTTP_EVICT_INTERVAL_SEC 1
+
+static int64_t _log_producer_monotonic_sec(void)
+{
+#if defined(WIN32)
+    return (int64_t)(GetTickCount() / 1000);
+#elif defined(CLOCK_MONOTONIC)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+    {
+        return (int64_t)ts.tv_sec;
+    }
+    return (int64_t)time(NULL);
+#else
+    return (int64_t)time(NULL);
+#endif
+}
 
 
 #define MAX_LOGGROUP_QUEUE_SIZE 102400
@@ -89,6 +106,7 @@ void _try_flush_loggroup(log_producer_manager * producer_manager)
 void * log_producer_flush_thread(void * param)
 {
     log_producer_manager * root_producer_manager = (log_producer_manager*)param;
+    int64_t last_evict_time = _log_producer_monotonic_sec();
     aos_info_log("start run flusher thread, config : %s", root_producer_manager->producer_config->logstore);
     while (root_producer_manager->shutdown == 0)
     {
@@ -98,6 +116,17 @@ void * log_producer_flush_thread(void * param)
                        root_producer_manager->lock,
                        LOG_PRODUCER_FLUSH_INTERVAL_MS);
         CS_LEAVE(root_producer_manager->lock);
+
+        if (root_producer_manager->http_client != NULL)
+        {
+            int64_t now_evict_time = _log_producer_monotonic_sec();
+            if (now_evict_time < last_evict_time ||
+                now_evict_time - last_evict_time >= LOG_PRODUCER_HTTP_EVICT_INTERVAL_SEC)
+            {
+                last_evict_time = now_evict_time;
+                log_http_client_evict_idle(root_producer_manager->http_client);
+            }
+        }
 
 
 //        aos_debug_log("run flusher thread, config : %s, now loggroup size : %d, delta time : %d",
@@ -227,6 +256,24 @@ log_producer_manager * create_log_producer_manager(log_producer_config * produce
     producer_manager->credentials_lock = CreateCriticalSection();
     producer_manager->last_credentials_fetch_time = 0;
 
+    // Initialize optional HTTP connection pool before starting worker threads
+    if (producer_config->reuse_connection != 0)
+    {
+        log_http_client_option http_opt;
+        memset(&http_opt, 0, sizeof(http_opt));
+        if (producer_config->max_idle_conns > 0)
+        {
+            http_opt.max_idle_conns = producer_config->max_idle_conns;
+        }
+        else if (producer_config->sendThreadCount > LOG_HTTP_CLIENT_DEFAULT_MAX_IDLE_CONNS)
+        {
+            http_opt.max_idle_conns = producer_config->sendThreadCount;
+        }
+        http_opt.max_idle_sec = producer_config->max_idle_sec;
+        http_opt.max_lifetime_sec = producer_config->max_lifetime_sec;
+        producer_manager->http_client = log_http_client_create(&http_opt);
+    }
+
     int32_t base_queue_size = producer_config->maxBufferBytes / (producer_config->logBytesPerPackage + 1) + 10;
     if (producer_config->logQueueSize > 0)
     {
@@ -331,6 +378,11 @@ void destroy_log_producer_manager_tail(log_producer_manager * manager)
     if (manager->credentials_lock != NULL)
     {
         DeleteCriticalSection(manager->credentials_lock);
+    }
+    if (manager->http_client != NULL)
+    {
+        log_http_client_destroy(manager->http_client);
+        manager->http_client = NULL;
     }
     sdsfree(manager->source);
     destroy_log_producer_config(manager->producer_config);
