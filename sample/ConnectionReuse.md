@@ -35,17 +35,7 @@ destroy_log_producer(producer);
 
 完整示例可参见 [log_connection_reuse_sample.c](log_connection_reuse_sample.c)。
 
-## 2. 覆盖的发送路径与自动清理
-
-Producer 开启连接复用后会自动覆盖以下全部发送路径：
-- 独立发送线程池（`sendThreadCount > 0`）
-- Flusher 线程直发（`sendThreadCount == 0`）
-- 全局共享发送线程池（`log_producer_global_send_thread_init`，按 producer 独立隔离连接池）
-- `log_producer_client_add_raw_log_buffer` 重启补发接口
-
-同时 `log_producer_flush_thread` 会定期（约每秒）自动清理过期空闲连接，并在 `destroy_log_producer` 完成在途发送后自动销毁连接池。
-
-## 3. 参数与默认值说明
+## 2. 参数与默认值说明
 
 | 参数 | 说明 | 默认值（传 `<= 0` 或不设置时） |
 |---|---|---|
@@ -53,7 +43,7 @@ Producer 开启连接复用后会自动覆盖以下全部发送路径：
 | `max_idle_sec` | 单条空闲连接的最大空闲秒数 | `55` 秒（与 Go SDK 默认值一致，低于常见 60s SLB/NAT 超时及 SLS 服务端约 65s 空闲断开时间） |
 | `max_lifetime_sec` | 单条连接自创建起的最大存活秒数（防止 SLB 长连接粘滞导致后端负载不均） | `300` 秒 |
 
-## 4. 注意事项
+## 3. 注意事项
 
 - **异常连接自动淘汰**：当请求发生传输层错误（如超时、连接重置）或连接超过 `max_lifetime_sec` 时，SDK 会直接销毁该连接句柄，不会放回连接池。
 - **协议与鉴权兼容**：同时支持 HTTP/HTTPS、V1/V4 签名与 STS 临时凭证。
