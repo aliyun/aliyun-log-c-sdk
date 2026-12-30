@@ -42,9 +42,3 @@ destroy_log_producer(producer);
 | `max_idle_conns` | 连接池缓存的最大空闲连接数（超出时淘汰最冷连接） | `8`；Producer 未显式设置且 `send_thread_count > 8` 时自动取 `send_thread_count` |
 | `max_idle_sec` | 单条空闲连接的最大空闲秒数 | `55` 秒（与 Go SDK 默认值一致，低于常见 60s SLB/NAT 超时及 SLS 服务端约 65s 空闲断开时间） |
 | `max_lifetime_sec` | 单条连接自创建起的最大存活秒数（防止 SLB 长连接粘滞导致后端负载不均） | `300` 秒 |
-
-## 3. 注意事项
-
-- **异常连接自动淘汰**：当请求发生传输层错误（如超时、连接重置）或连接超过 `max_lifetime_sec` 时，SDK 会直接销毁该连接句柄，不会放回连接池。
-- **协议与鉴权兼容**：同时支持 HTTP/HTTPS、V1/V4 签名与 STS 临时凭证。
-- **短超时代理/NAT 场景**：如果业务位于空闲超时更短的代理或 NAT 网关后，可将 `max_idle_sec` 调小。
