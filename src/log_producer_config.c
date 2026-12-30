@@ -534,27 +534,27 @@ void log_producer_config_set_reuse_connection(log_producer_config * config, int3
 
 void log_producer_config_set_max_idle_conns(log_producer_config * config, int32_t max_idle_conns)
 {
-    if (config == NULL || max_idle_conns < 0)
+    if (config == NULL)
     {
         return;
     }
-    config->max_idle_conns = max_idle_conns;
+    config->max_idle_conns = (max_idle_conns > 0) ? max_idle_conns : 0;
 }
 
 void log_producer_config_set_max_idle_sec(log_producer_config * config, int32_t max_idle_sec)
 {
-    if (config == NULL || max_idle_sec < 0)
+    if (config == NULL)
     {
         return;
     }
-    config->max_idle_sec = max_idle_sec;
+    config->max_idle_sec = (max_idle_sec > 0) ? max_idle_sec : 0;
 }
 
 void log_producer_config_set_max_lifetime_sec(log_producer_config * config, int32_t max_lifetime_sec)
 {
-    if (config == NULL || max_lifetime_sec < 0)
+    if (config == NULL)
     {
         return;
     }
-    config->max_lifetime_sec = max_lifetime_sec;
+    config->max_lifetime_sec = (max_lifetime_sec > 0) ? max_lifetime_sec : 0;
 }

@@ -243,7 +243,7 @@ log_producer_manager * create_log_producer_manager(log_producer_config * produce
         {
             http_opt.max_idle_conns = producer_config->max_idle_conns;
         }
-        else if (producer_config->sendThreadCount > 8)
+        else if (producer_config->sendThreadCount > LOG_HTTP_CLIENT_DEFAULT_MAX_IDLE_CONNS)
         {
             http_opt.max_idle_conns = producer_config->sendThreadCount;
         }
