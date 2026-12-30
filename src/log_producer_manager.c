@@ -9,6 +9,23 @@
 #include "sds.h"
 
 #define LOG_PRODUCER_FLUSH_INTERVAL_MS 100
+#define LOG_PRODUCER_HTTP_EVICT_INTERVAL_SEC 1
+
+static int64_t _log_producer_monotonic_sec(void)
+{
+#if defined(WIN32)
+    return (int64_t)(GetTickCount() / 1000);
+#elif defined(CLOCK_MONOTONIC)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+    {
+        return (int64_t)ts.tv_sec;
+    }
+    return (int64_t)time(NULL);
+#else
+    return (int64_t)time(NULL);
+#endif
+}
 
 
 #define MAX_LOGGROUP_QUEUE_SIZE 102400
@@ -89,7 +106,7 @@ void _try_flush_loggroup(log_producer_manager * producer_manager)
 void * log_producer_flush_thread(void * param)
 {
     log_producer_manager * root_producer_manager = (log_producer_manager*)param;
-    int32_t evict_loop_count = 0;
+    int64_t last_evict_time = _log_producer_monotonic_sec();
     aos_info_log("start run flusher thread, config : %s", root_producer_manager->producer_config->logstore);
     while (root_producer_manager->shutdown == 0)
     {
@@ -100,10 +117,15 @@ void * log_producer_flush_thread(void * param)
                        LOG_PRODUCER_FLUSH_INTERVAL_MS);
         CS_LEAVE(root_producer_manager->lock);
 
-        if (root_producer_manager->http_client != NULL && ++evict_loop_count >= 10)
+        if (root_producer_manager->http_client != NULL)
         {
-            evict_loop_count = 0;
-            log_http_client_evict_idle(root_producer_manager->http_client);
+            int64_t now_evict_time = _log_producer_monotonic_sec();
+            if (now_evict_time < last_evict_time ||
+                now_evict_time - last_evict_time >= LOG_PRODUCER_HTTP_EVICT_INTERVAL_SEC)
+            {
+                last_evict_time = now_evict_time;
+                log_http_client_evict_idle(root_producer_manager->http_client);
+            }
         }
 
 
