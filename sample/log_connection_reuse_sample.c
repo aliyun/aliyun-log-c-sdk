@@ -48,6 +48,12 @@ static lz4_log_buf * build_sample_log_buf(const char * value)
     return buf;
 }
 
+/*
+ * @note 99% of cases should use the Producer API (producer_with_connection_reuse).
+ * The low-level post_logs_from_lz4buf_with_client examples below are only for
+ * SDK developers or callers invoking log_api.h directly.
+ */
+
 /* Example 1: Single-threaded direct post_logs_from_lz4buf_with_client */
 static void post_logs_with_connection_reuse(void)
 {
